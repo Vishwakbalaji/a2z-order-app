@@ -20,6 +20,7 @@ import { OWNER_DOC_FILE, OWNER_DOC_MATCHES } from './ownerMatchedPrices';
 import { SUPPLEMENT_FILE, SUPPLEMENT_ROWS, type SupplementRow } from './supplementPrices';
 import { CATALOG_NOTES_FILE, catalogNoteRows } from './catalogPriceNotes';
 import { CORRECTED_CATALOG, CORRECTED_CATALOG_FILE, type CorrectedRow } from './correctedCatalog';
+import { ADDED_FLAVORS, ADDED_FLAVORS_FILE, type AddedFlavorRow } from './addedFlavors';
 
 /** A verified catalog-product → price-sheet-line link (checked by a person, not guessed). */
 export interface BundledMapping {
@@ -41,6 +42,8 @@ export type BundledDataset =
   | { version: number; kind: 'rematch'; fileName: string }
   // the owner's corrected full catalog: names shown exactly, his verified prices, products not in it hidden
   | { version: number; kind: 'correctedCatalog'; fileName: string; rows: CorrectedRow[] }
+  // flavors the owner asked to add (brand websites), priced like his catalog at the same brand + size
+  | { version: number; kind: 'addFlavors'; fileName: string; rows: AddedFlavorRow[] }
   // settings values applied only where the setting is still empty (never overwrites what you typed)
   | { version: number; kind: 'settings'; fileName: string; fillEmpty: Partial<Pick<Settings, 'repName' | 'repPhone' | 'companyName' | 'companyAddress' | 'companyPhone'>> };
 
@@ -137,7 +140,14 @@ export const BUNDLED_DATASETS: BundledDataset[] = [
     fileName: CORRECTED_CATALOG_FILE,
     rows: CORRECTED_CATALOG,
   },
-  // Next: { version: 11, kind: 'catalog' | 'pricesheet' | 'settings' | 'mappings' | 'rematch' | 'supplement', ... }
+  {
+    // Missing flavors (owner request 2026-12-08): Monster, Celsius, C4, Ghost, Red Bull, Bang, Alani, Bloom.
+    version: 11,
+    kind: 'addFlavors',
+    fileName: ADDED_FLAVORS_FILE,
+    rows: ADDED_FLAVORS,
+  },
+  // Next: { version: 12, kind: 'catalog' | 'pricesheet' | 'settings' | 'mappings' | 'rematch' | 'supplement', ... }
 ];
 
 export const LATEST_BUNDLED_VERSION = Math.max(...BUNDLED_DATASETS.map((d) => d.version)); // = BUNDLED_VERSION (bundledVersion.ts)

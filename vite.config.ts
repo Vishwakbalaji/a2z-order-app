@@ -30,11 +30,13 @@ export default defineConfig({
       workbox: {
         // precache everything, including the lazily loaded PDF tools, so the app works offline
         globPatterns: ['**/*.{js,mjs,css,html,png,svg,ico,webmanifest}'],
+        // photo reading (OCR) files are big: downloaded only when a photo is first read, then cached (see globIgnores)
+        runtimeCaching: [{ urlPattern: /\/ocr\//, handler: 'CacheFirst', options: { cacheName: 'ocr', expiration: { maxEntries: 10 } } }],
         maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
         navigateFallback: 'index.html',
         cleanupOutdatedCaches: true,
-        // optional jsPDF helpers that this app never uses
-        globIgnores: ['**/html2canvas-*.js', '**/purify.es-*.js'],
+        // optional jsPDF helpers that this app never uses; OCR files (loaded on demand)
+        globIgnores: ['**/html2canvas-*.js', '**/purify.es-*.js', 'ocr/**'],
       },
     }),
   ],

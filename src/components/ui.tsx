@@ -112,7 +112,14 @@ export function Sheet({ open, onClose, title, children, footer }: { open: boolea
 /* ------------------------------ dialogs (promise based) ------------------------------ */
 type DialogReq =
   | { kind: 'confirm'; title: string; message: ReactNode; okText: string; danger?: boolean; resolve: (v: boolean) => void }
-  | { kind: 'prompt'; title: string; message?: ReactNode; value: string; inputMode?: 'numeric' | 'decimal' | 'text'; okText: string; resolve: (v: string | null) => void };
+  | { kind: 'prompt'; title: string; message?: ReactNode; value: string; inputMode?: 'numeric' | 'decimal' | 'text'; okText: string; resolve: (v: string | null) => void }
+  | { kind: 'fields'; title: string; message?: ReactNode; fields: DialogField[]; okText: string; extra?: { text: string; value: string[] }; resolve: (v: string[] | null) => void };
+export interface DialogField {
+  label: string;
+  value: string;
+  inputMode?: 'numeric' | 'decimal' | 'text';
+  placeholder?: string;
+}
 let dialog: DialogReq | null = null;
 const dlgListeners = new Set<() => void>();
 function setDialog(d: DialogReq | null) {
@@ -125,6 +132,10 @@ export function confirmDialog(title: string, message: ReactNode, okText = 'OK', 
 export function promptDialog(title: string, value = '', opts: { message?: ReactNode; inputMode?: 'numeric' | 'decimal' | 'text'; okText?: string } = {}): Promise<string | null> {
   return new Promise((resolve) => setDialog({ kind: 'prompt', title, value, message: opts.message, inputMode: opts.inputMode, okText: opts.okText || 'OK', resolve }));
 }
+/** A dialog with several labelled inputs; resolves with their values (or null). `extra` adds a second button (e.g. "Remove"). */
+export function fieldsDialog(title: string, fields: DialogField[], opts: { message?: ReactNode; okText?: string; extra?: { text: string; value: string[] } } = {}): Promise<string[] | null> {
+  return new Promise((resolve) => setDialog({ kind: 'fields', title, fields, message: opts.message, okText: opts.okText || 'Save', extra: opts.extra, resolve }));
+}
 export function DialogHost() {
   const d = useSyncExternalStore(
     (l) => {
@@ -134,12 +145,14 @@ export function DialogHost() {
     () => dialog,
   );
   const [val, setVal] = useState('');
+  const [vals, setVals] = useState<string[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (d?.kind === 'prompt') {
       setVal(d.value);
       setTimeout(() => inputRef.current?.select(), 50);
     }
+    if (d?.kind === 'fields') setVals(d.fields.map((f) => f.value));
   }, [d]);
   if (!d) return null;
   const close = (v: unknown) => {
@@ -153,7 +166,7 @@ export function DialogHost() {
         className="relative w-full max-w-sm bg-white rounded-2xl p-5 shadow-xl"
         onSubmit={(e) => {
           e.preventDefault();
-          close(d.kind === 'confirm' ? true : val);
+          close(d.kind === 'confirm' ? true : d.kind === 'fields' ? vals : val);
         }}
       >
         <h2 className="text-lg font-semibold mb-2">{d.title}</h2>
@@ -168,7 +181,26 @@ export function DialogHost() {
             className="w-full border border-gray-300 rounded-xl px-3 h-12 text-lg mb-3 focus:outline-none focus:ring-2 focus:ring-brand"
           />
         )}
+        {d.kind === 'fields' &&
+          d.fields.map((f, i) => (
+            <label key={f.label} className="block mb-3">
+              <span className="block text-sm font-medium text-gray-700 mb-1">{f.label}</span>
+              <input
+                value={vals[i] ?? ''}
+                onChange={(e) => setVals(vals.map((v, k) => (k === i ? e.target.value : v)))}
+                inputMode={f.inputMode}
+                placeholder={f.placeholder}
+                aria-label={f.label}
+                className="w-full border border-gray-300 rounded-xl px-3 h-11 text-base focus:outline-none focus:ring-2 focus:ring-brand"
+              />
+            </label>
+          ))}
         <div className="flex gap-2 justify-end">
+          {d.kind === 'fields' && d.extra && (
+            <button type="button" className="h-11 px-3 rounded-xl text-red-600 font-medium mr-auto" onClick={() => close(d.extra!.value)}>
+              {d.extra.text}
+            </button>
+          )}
           <button type="button" className="h-11 px-4 rounded-xl text-gray-700 font-medium" onClick={() => close(d.kind === 'confirm' ? false : null)}>
             Cancel
           </button>

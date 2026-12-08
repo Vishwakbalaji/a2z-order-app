@@ -1,6 +1,7 @@
 import type { DraftLine, PriceItem, PriceOption, PriceStatus, Product, Totals } from '../types';
 import { editDistance, normText, parsePack, tokens } from './normalize';
 import { standardName } from './naming';
+import { lineMoney } from './discount';
 
 type Naming = Pick<Product, 'brand' | 'name' | 'variation'> & { origin?: Product['origin']; catalogName?: string; category?: string; listName?: string };
 
@@ -99,18 +100,21 @@ export function unitsFromText(text: string): number | null {
 
 /** Totals in integer cents. Lines without a price are counted separately, never guessed. */
 export function computeTotals(lines: DraftLine[], priceOf: (productId: string) => number | null, isApprox?: (productId: string) => boolean): Totals {
-  const t: Totals = { products: 0, cases: 0, valueCents: 0, unpricedLines: 0, unpricedCases: 0, approxLines: 0 };
+  const t: Totals = { products: 0, cases: 0, valueCents: 0, unpricedLines: 0, unpricedCases: 0, approxLines: 0, grossCents: 0, discountCents: 0 };
   for (const l of lines) {
     if (!(l.qty > 0)) continue;
     t.products += 1;
     t.cases += l.qty;
     const price = priceOf(l.productId);
-    if (price == null) {
+    const m = lineMoney(price, l.qty, l.discount);
+    if (m.net == null) {
       t.unpricedLines += 1;
       t.unpricedCases += l.qty;
     } else {
-      t.valueCents += price * l.qty;
-      if (isApprox?.(l.productId)) t.approxLines! += 1;
+      t.valueCents += m.net;
+      t.grossCents! += m.gross!;
+      t.discountCents! += m.discount;
+      if (price != null && isApprox?.(l.productId)) t.approxLines! += 1;
     }
   }
   return t;

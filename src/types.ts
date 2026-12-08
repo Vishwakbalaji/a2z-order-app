@@ -1,3 +1,4 @@
+import type { LineDiscount } from './lib/discount';
 export type MatchStatus = 'matched' | 'review' | 'unmatched';
 export type Origin = 'pricesheet' | 'catalog' | 'manual';
 
@@ -47,6 +48,7 @@ export interface Product {
   /** When the owner confirmed an approximate price or picked one of several (stored in priceOverrideCents). */
   priceConfirmedAt?: number | null;
   active: boolean; // false = discontinued / hidden
+  addedFlavor?: boolean; // a flavor added from the brand's website at the owner's request (not in his catalog)
   listName?: string; // the name exactly as in the owner's latest catalog (A2Z_Corrected_Full_Catalog) — shown in the app
   missingFromCatalog?: boolean; // was in an earlier catalog but not in the latest one (kept, flagged)
   order: number;
@@ -93,11 +95,14 @@ export interface DraftLine {
   productId: string;
   qty: number; // cases
   note?: string;
+  discount?: LineDiscount; // $ off per case / free cases / special price (from the note or entered)
 }
 export interface Draft {
   storeId: string;
   lines: DraftLine[];
   updatedAt: number;
+  /** Set while this draft edits a finalized order: finalizing saves a new version of that order (same order no.). */
+  editingOrderId?: string;
 }
 
 export interface OrderLine {
@@ -108,7 +113,8 @@ export interface OrderLine {
   priceStatus?: 'approximate'; // set when the price was approximate at the time of the order
   qty: number;
   note: string;
-  lineTotalCents: number | null;
+  discount?: LineDiscount;
+  lineTotalCents: number | null; // what the store pays for the line (after discount)
 }
 export interface Totals {
   products: number;
@@ -117,6 +123,8 @@ export interface Totals {
   unpricedLines: number;
   unpricedCases: number;
   approxLines?: number; // lines priced with an approximate price (included in the value, labelled)
+  grossCents?: number; // before discounts (priced lines)
+  discountCents?: number; // total discounts; valueCents = grossCents − discountCents
 }
 export interface CompanyInfo {
   companyName: string;
@@ -136,6 +144,16 @@ export interface Order {
   createdAt: number; // finalized date/time — decides the reporting week
   /** true only on a new store's first finalized order: its PDFs show "NEW STORE — FIRST ORDER". */
   newStoreFirstOrder?: boolean;
+  /**
+   * Edited orders (2026-12-08): every edit is saved as a new version, never by changing an earlier one.
+   * rootId = id of the first version (absent on the first version itself); revision 1, 2… ; prevId = version it replaces.
+   * createdAt stays the first version's date (same order, same reporting week); editedAt = when this version was saved.
+   * Lists, totals and reports use only the latest version of each order.
+   */
+  rootId?: string;
+  revision?: number;
+  prevId?: string;
+  editedAt?: number;
 }
 
 /**
@@ -226,4 +244,24 @@ export interface Snapshot {
   at: number;
   reason: string;
   json: string;
+}
+
+/** A line read from the warehouse copy: its text and the numbers found on it. */
+export interface WarehouseLine {
+  text: string;
+  qty: number | null;
+  unitCents: number | null; // price per case
+  extCents: number | null; // line total
+}
+/** The warehouse's copy of an order (PDF or photo), uploaded by the rep. One per order (a new upload replaces it). */
+export interface OrderDoc {
+  id: string;
+  orderRoot: string; // the order's first version id — the copy belongs to the order, whichever version is latest
+  fileName: string;
+  mime: string;
+  size: number;
+  blob: Blob;
+  uploadedAt: number;
+  method: 'pdf-text' | 'pdf-ocr' | 'photo-ocr';
+  lines: WarehouseLine[];
 }

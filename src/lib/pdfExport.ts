@@ -1,9 +1,11 @@
 /**
  * Order PDFs (A4, generated entirely on the phone — no server).
- *  - 'order':    for the distributor. S.No | Product Name | Quantity (Cases). NO prices.
- *  - 'detailed': for the rep. S.No | Product Name | Price/Case | Cases | Line Total + order value.
+ *  - 'order':    for the distributor (warehouse). Since 2026-12-08 (owner's decision) it shows prices too.
+ *  - 'detailed': the rep's internal copy.
+ * Both: S.No | Product Name | Cases | Price/Case | Discount | Line Total, then Subtotal / Discounts / Total Order Value.
  */
 import type { CompanyInfo, Totals } from '../types';
+import { discountLabel, lineMoney, type LineDiscount } from './discount';
 import type { Styles } from 'jspdf-autotable';
 import { formatCents } from './money';
 import { slug } from './normalize';
@@ -14,7 +16,8 @@ export interface PdfLine {
   qty: number;
   priceCents: number | null;
   note?: string;
-  approx?: boolean; // approximate price (closest price-sheet item) — marked "≈" in the detailed PDF
+  approx?: boolean; // approximate price (closest price-sheet item) — marked "~" in the PDF
+  discount?: LineDiscount; // $ off per case / free cases / special price
 }
 export interface PdfOrder {
   company: CompanyInfo;
@@ -23,6 +26,7 @@ export interface PdfOrder {
   rep: { name: string; phone: string };
   date: Date;
   orderNo?: string;
+  updatedAt?: Date; // an edited order: when this version was saved
   lines: PdfLine[];
   totals: Totals;
   /** Shows "NEW STORE — FIRST ORDER" under the store details (a new store's first order only). */
@@ -158,6 +162,7 @@ export async function buildOrderPdf(o: PdfOrder, kind: 'order' | 'detailed'): Pr
       ['Sales Rep:', o.rep.name],
       ['Rep Phone:', o.rep.phone],
       ['Order Date:', dateStr],
+      ...(o.updatedAt ? ([['Updated:', o.updatedAt.toLocaleString('en-US', { year: 'numeric', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' })]] as [string, string][]) : []),
     ],
     M + colW + 20,
     y + 12,
@@ -183,15 +188,21 @@ export async function buildOrderPdf(o: PdfOrder, kind: 'order' | 'detailed'): Pr
   // ---- table
   const lines = o.lines.filter((l) => l.qty > 0);
   const nameCell = (l: PdfLine) => (l.note ? `${l.name}\nNote: ${l.note}` : l.name);
-  const head = kind === 'detailed' ? [['S.No', 'Product Name', 'Price/Case', 'Cases', 'Line Total']] : [['S.No', 'Product Name', 'Quantity (Cases)']];
-  const body =
-    kind === 'detailed'
-      ? lines.map((l, i) => [String(i + 1), nameCell(l), l.priceCents == null ? 'N/A' : `${l.approx ? '~ ' : ''}${formatCents(l.priceCents)}`, String(l.qty), l.priceCents == null ? 'N/A' : `${l.approx ? '~ ' : ''}${formatCents(l.priceCents * l.qty)}`])
-      : lines.map((l, i) => [String(i + 1), nameCell(l), String(l.qty)]);
-  const columnStyles: Record<string, Partial<Styles>> =
-    kind === 'detailed'
-      ? { 0: { cellWidth: 38, halign: 'center' as const }, 2: { cellWidth: 72, halign: 'right' as const }, 3: { cellWidth: 46, halign: 'right' as const }, 4: { cellWidth: 80, halign: 'right' as const } }
-      : { 0: { cellWidth: 42, halign: 'center' as const }, 2: { cellWidth: 100, halign: 'right' as const, fontStyle: 'bold' as const, fontSize: 12 } };
+  // owner decision 2026-12-08: both PDFs show Price/Case, Discount and Line Total (and the order value)
+  const head = [['#', 'Product Name', 'Cases', 'Price/Case', 'Discount', 'Line Total']];
+  const body = lines.map((l, i) => {
+    const m = lineMoney(l.priceCents, l.qty, l.discount);
+    const mark = l.approx ? '~ ' : '';
+    const disc = m.discount > 0 ? `-${formatCents(m.discount)}\n${discountLabel(l.discount)}` : '';
+    return [String(i + 1), nameCell(l), String(l.qty), l.priceCents == null ? (l.discount?.priceCents != null ? '' : 'N/A') : `${mark}${formatCents(l.priceCents)}`, disc, m.net == null ? 'N/A' : `${mark}${formatCents(m.net)}`];
+  });
+  const columnStyles: Record<string, Partial<Styles>> = {
+    0: { cellWidth: 28, halign: 'center' as const },
+    2: { cellWidth: 46, halign: 'right' as const, fontStyle: 'bold' as const },
+    3: { cellWidth: 70, halign: 'right' as const },
+    4: { cellWidth: 82, halign: 'right' as const, textColor: [22, 101, 52], fontSize: 9 },
+    5: { cellWidth: 70, halign: 'right' as const, fontStyle: 'bold' as const },
+  };
 
   autoTable(doc, {
     startY: y,
@@ -202,12 +213,12 @@ export async function buildOrderPdf(o: PdfOrder, kind: 'order' | 'detailed'): Pr
     rowPageBreak: 'avoid',
     margin: { left: M, right: M, top: M, bottom: 50 },
     styles: { font: 'helvetica', fontSize: 10.5, cellPadding: { top: 6, bottom: 6, left: 6, right: 6 }, overflow: 'linebreak', valign: 'middle', textColor: 20, lineColor: [200, 205, 215], lineWidth: 0.6 },
-    headStyles: { fillColor: NAVY, textColor: 255, fontStyle: 'bold', halign: 'left' },
+    headStyles: { fillColor: NAVY, textColor: 255, fontStyle: 'bold', halign: 'left', fontSize: 9.5 },
     alternateRowStyles: { fillColor: [245, 247, 251] },
     columnStyles,
     didParseCell: (d) => {
       if (d.section === 'head' && d.column.index !== 1) d.cell.styles.halign = d.column.index === 0 ? 'center' : 'right';
-      if (kind === 'detailed' && d.section === 'body' && d.cell.raw === 'N/A') d.cell.styles.textColor = [180, 83, 9];
+      if (d.section === 'body' && d.cell.raw === 'N/A') d.cell.styles.textColor = [180, 83, 9];
     },
   });
 
@@ -218,8 +229,12 @@ export async function buildOrderPdf(o: PdfOrder, kind: 'order' | 'detailed'): Pr
     ['Total Products:', String(o.totals.products)],
     ['Total Cases:', String(o.totals.cases)],
   ];
-  if (kind === 'detailed') totalsRows.push(['Total Order Value:', formatCents(o.totals.valueCents)]);
-  const needed = totalsRows.length * 18 + (kind === 'detailed' && o.totals.unpricedLines ? 40 : 0) + 10;
+  if ((o.totals.discountCents ?? 0) > 0) {
+    totalsRows.push(['Subtotal:', formatCents(o.totals.grossCents ?? o.totals.valueCents + (o.totals.discountCents ?? 0))]);
+    totalsRows.push(['Discounts:', `-${formatCents(o.totals.discountCents ?? 0)}`]);
+  }
+  totalsRows.push(['Total Order Value:', formatCents(o.totals.valueCents)]);
+  const needed = totalsRows.length * 18 + (o.totals.unpricedLines ? 40 : 0) + 10;
   if (y + needed > H - 50) {
     doc.addPage();
     y = M + 10;
@@ -230,7 +245,7 @@ export async function buildOrderPdf(o: PdfOrder, kind: 'order' | 'detailed'): Pr
   doc.setLineWidth(1);
   doc.roundedRect(bx, y - 13, boxW, totalsRows.length * 18 + 8, 4, 4);
   totalsRows.forEach(([k, v], i) => {
-    const last = kind === 'detailed' && i === totalsRows.length - 1;
+    const last = i === totalsRows.length - 1;
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(last ? 12 : 11);
     doc.setTextColor(60);
@@ -239,7 +254,7 @@ export async function buildOrderPdf(o: PdfOrder, kind: 'order' | 'detailed'): Pr
     doc.text(v, W - M - 10, y + i * 18, { align: 'right' });
   });
   y += totalsRows.length * 18 + 8;
-  if (kind === 'detailed' && o.totals.unpricedLines) {
+  if (o.totals.unpricedLines) {
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(9.5);
     doc.setTextColor(180, 83, 9);
@@ -249,7 +264,7 @@ export async function buildOrderPdf(o: PdfOrder, kind: 'order' | 'detailed'): Pr
     y += ls.length * 12 + 4;
   }
   const approxCount = lines.filter((l) => l.approx && l.priceCents != null).length;
-  if (kind === 'detailed' && approxCount) {
+  if (approxCount) {
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(9);
     doc.setTextColor(194, 65, 12);

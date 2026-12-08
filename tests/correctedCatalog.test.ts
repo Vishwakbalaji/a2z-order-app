@@ -1,5 +1,5 @@
 import 'fake-indexeddb/auto';
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { AppDB, useDb, db } from '../src/db/db';
@@ -22,6 +22,14 @@ const cat = (line: string) => S.getState().products.find((p) => p.origin === 'ca
 const ROWS = CORRECTED_CATALOG.filter(([name], i, a) => a.findIndex(([x]) => x === name) === i);
 
 describe("owner's corrected full catalog (bundled v10)", () => {
+  // v11 (added flavors) is tested in addedFlavors.test.ts
+  let later: typeof BUNDLED_DATASETS = [];
+  beforeEach(() => {
+    later = BUNDLED_DATASETS.splice(10);
+  });
+  afterEach(() => {
+    BUNDLED_DATASETS.push(...later);
+  });
   it('the data is exactly the PDF: every name and price (green in the page, red in his added notes)', async () => {
     const data = new Uint8Array(fs.readFileSync(new URL('./fixtures/A2Z_Corrected_Full_Catalog.pdf', import.meta.url)));
     const doc = await getDocument({ data, verbosity: 0 }).promise;

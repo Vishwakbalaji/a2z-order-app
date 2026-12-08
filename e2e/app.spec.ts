@@ -73,8 +73,8 @@ test.beforeEach(async ({ page }, info) => {
 
 test('@smoke loads the A2Z catalog with case prices from the price sheet', async ({ page }) => {
   await expect(page.getByText('A2Z Beverage Distributors')).toBeVisible();
-  await expect(page.getByTestId('data-notice')).toContainText('Your corrected catalog applied');
-  await expect(page.getByTestId('data-notice')).toContainText('541 prices confirmed (green), 1 left blank');
+  await expect(page.getByTestId('data-notice')).toContainText('Missing flavors added');
+  await expect(page.getByTestId('data-notice')).toContainText('110 flavors your catalog did not list were added');
   await searchFor(page, 'zephyrhills 8oz');
   const row = page.getByTestId('product-row').first();
   await expect(row).toContainText('ZEPHYRHILLS 8OZ 48CT'); // name exactly as in the owner's corrected catalog
@@ -107,7 +107,7 @@ test("corrected catalog: names and prices exactly as in the owner's file, blank 
   await searchFor(page, 'topo chico');
   await expect(page.getByTestId('product-row')).toHaveCount(0); // not in his corrected catalog → hidden (kept)
   await page.goto('/#/settings/prices');
-  await expect(page.getByTestId('price-summary')).toContainText('Confirmed541');
+  await expect(page.getByTestId('price-summary')).toContainText('Confirmed651'); // 541 from the corrected catalog + 110 added flavors
   await expect(page.getByTestId('price-summary')).toContainText('Approximate0');
   await expect(page.getByTestId('price-summary')).toContainText('Price Not Listed1');
   await page.screenshot({ path: `${OUT}/${test.info().project.name}-corrected.png` });
@@ -147,7 +147,7 @@ test('price statuses: the blank price is not counted as $0; the owner enters it 
   const d = await download(page, 'Download Detailed Order PDF', 'status-');
   expect(d.text).toContain('$38.50');
   const o = await download(page, 'Download Order PDF', 'status-');
-  expect(o.text).not.toContain('$38.50'); // distributor PDF: never prices
+  expect(o.text).toContain('$38.50'); // owner decision 2026-12-08: the warehouse Order PDF shows prices too
   await page.goto('/#/settings/prices');
   await page.getByRole('button', { name: /^Not listed/ }).click();
   const az = page.getByTestId('price-row').filter({ hasText: 'ARIZONA W/O PRICE VPK' });
@@ -202,6 +202,68 @@ test('order by category: section → price-sheet brand heading, search inside it
   await page.fill('input[aria-label="Search products"]', '');
   await page.getByRole('tab', { name: 'Soda', exact: true }).click();
   await page.screenshot({ path: `${OUT}/${test.info().project.name}-categories.png` });
+});
+
+test('edit a finalized order (same order, UPDATED), discounts from notes, warehouse copy check (PDF + photo)', async ({ page }) => {
+  test.setTimeout(180_000);
+  await addStore(page, 'Edit Store');
+  await addCases(page, 'coke 20oz 24ct', 'COKE 20OZ 24CT', 2);
+  await addCases(page, 'monster green', 'MONSTER GREEN 16OZ 24CT', 3);
+  await page.click('[data-testid=nav-cart]');
+  const monsterRow = page.getByTestId('cart-row').filter({ hasText: 'MONSTER GREEN 16OZ 24CT' });
+  await monsterRow.getByRole('button', { name: 'Add note' }).click();
+  await page.getByRole('alertdialog').locator('input').fill('30 cent discount');
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Save' }).click();
+  await expect(monsterRow.getByTestId('line-discount')).toContainText('$0.30/case off');
+  await expect(monsterRow.getByTestId('line-discount')).toContainText('−$0.90');
+  await expect(monsterRow.getByTestId('line-total')).toHaveText('$114.60');
+  await expect(page.getByTestId('discount-summary')).toContainText('Discounts−$0.90');
+  await expect(page.getByTestId('total-value')).toHaveText('$180.58'); // 2 × 32.99 + 3 × 38.20
+  // discounts on both PDFs
+  const d = await download(page, 'Download Order PDF', 'disc-');
+  expect(d.text).toContain('Discount');
+  expect(d.text).toContain('-$0.90');
+  expect(d.text).toContain('$180.58');
+  await finalize(page);
+  const orderNo = (await page.locator('h1, [role=heading]').first().innerText()).replace(/\D+/, '').trim();
+  // warehouse copy (PDF) that matches
+  await page.getByTestId('warehouse-file').setInputFiles(path.join(__dirname, 'fixtures/warehouse-ok.pdf'));
+  await expect(page.getByTestId('warehouse-status')).toHaveText('All match ✓', { timeout: 30_000 });
+  await expect(page.getByTestId('orders-badge')).toHaveCount(0);
+  // the store asks for more: edit the order
+  await page.getByRole('button', { name: /^Edit order/ }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Edit order' }).click();
+  await expect(page.getByTestId('editing-banner')).toContainText('Editing order #');
+  await addCases(page, 'pepsi 2l', 'PEPSI 2L 8CT', 1);
+  await page.click('[data-testid=nav-cart]');
+  await page.getByRole('button', { name: 'Update Order' }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Update Order' }).click();
+  await expect(page).toHaveURL(/#\/orders\/o_/);
+  await expect(page.getByTestId('updated-banner')).toContainText('edited 1 time');
+  await expect(page.getByTestId('versions')).toContainText('Original');
+  await expect(page.getByTestId('versions')).toContainText('Update 1');
+  // the warehouse copy is now checked against the updated order: Pepsi is not on it
+  await expect(page.getByTestId('warehouse-status')).toHaveText('1 difference');
+  await expect(page.getByTestId('warehouse-items')).toContainText('Not on their copy');
+  await expect(page.getByTestId('orders-badge')).toHaveText('1');
+  // history: ONE order, marked UPDATED
+  await page.click('[data-testid=nav-orders]');
+  const rows = page.locator('li', { hasText: 'Edit Store' });
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText('UPDATED');
+  await expect(rows.first()).toContainText('WAREHOUSE: 1 DIFF.');
+  // a corrected copy comes in as a photo: replaces the old one and is read with OCR
+  await rows.first().click();
+  await page.getByTestId('warehouse-file').setInputFiles(path.join(__dirname, 'fixtures/warehouse-photo.png'));
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Replace' }).click();
+  await expect(page.getByTestId('warehouse-status')).toContainText('difference', { timeout: 120_000 });
+  const items = page.getByTestId('warehouse-items');
+  await expect(items).toContainText('Cases differ'); // Coke: ordered 2, they show 1
+  await expect(items).toContainText('You ordered 2 · they show 1');
+  await expect(items).toContainText('Price differs'); // Monster 39.99 vs our 38.20
+  await expect(items).toContainText('Extra on their copy'); // Red Bull
+  await page.screenshot({ path: `${OUT}/${test.info().project.name}-warehouse.png`, fullPage: true });
+  expect(orderNo.length).toBeGreaterThan(0);
 });
 
 test('QA 1-9: +/- quantities, auto cart add/remove, sync, totals', async ({ page }) => {
@@ -277,7 +339,7 @@ test('QA 10-11, 17: independent drafts per store, persisted after reload; simila
   await expect(page.getByText('305-111-1111')).toBeVisible();
 });
 
-test('QA 14-16: order PDF (no prices) and detailed PDF, multi-page, rep phone from Settings', async ({ page }) => {
+test('QA 14-16: order PDF (with prices since 2026-12-08) and detailed PDF, multi-page, rep phone from Settings', async ({ page }) => {
   await addStore(page, "Joe's Market & Deli", '77 Ocean Blvd, Miami, FL 33139', { phone: '(305) 555-0123', manager: 'Joe Smith', isNew: false });
   await page.click('[data-testid=nav-products]');
   const incs = page.getByRole('button', { name: /^Increase / });
@@ -297,8 +359,9 @@ test('QA 14-16: order PDF (no prices) and detailed PDF, multi-page, rep phone fr
   expect(o.name).toBe(`Order_Joe_s_Market_Deli_${ymd}.pdf`);
   expect(o.pages.length).toBeGreaterThan(1);
   for (const s of ["Joe's Market & Deli", '77 Ocean Blvd, Miami, FL 33139', '(305) 555-0123', 'Joe Smith', 'Vishwak', REP_PHONE, 'A2Z Beverage Distributors', 'Total Products:', 'Total Cases:', '69', firstName]) expect(o.text).toContain(s);
-  for (const pg of o.pages) expect(pg).toContain('Quantity (Cases)');
-  expect(o.text).not.toMatch(/\$\d/);
+  for (const pg of o.pages) expect(pg).toContain('Price/Case');
+  expect(o.text).toContain('Total Order Value:');
+  expect(o.text).toContain(value);
   expect(o.text).not.toContain('NEW STORE'); // not marked as a new store
 
   const d = await download(page, 'Download Detailed Order PDF');

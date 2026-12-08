@@ -11,6 +11,7 @@ import type { BundledMapping } from '../data/bundled';
 import { normText } from '../lib/normalize';
 import type { SupplementRow } from '../data/supplementPrices';
 import type { CorrectedRow } from '../data/correctedCatalog';
+import type { AddedFlavorRow } from '../data/addedFlavors';
 
 export interface PriceRowInput {
   section: string;
@@ -388,6 +389,18 @@ export async function syncBundledData(): Promise<number[]> {
           review: r.select,
         };
       }
+      if (ds.kind === 'addFlavors') {
+        const r = await applyAddedFlavors(ds.rows, ds.fileName);
+        notice = {
+          title: 'Missing flavors added',
+          text:
+            `${r.added} flavors your catalog did not list were added at your catalog price for the same brand and size: ` +
+            [...r.byGroup.entries()].map(([g, n]) => `${g} ${n}`).join(', ') +
+            '. If A2Z does not carry one, hide it in Settings › Products & prices (untick "Show in product list").',
+          at: Date.now(),
+          review: 0,
+        };
+      }
       if (ds.kind === 'correctedCatalog') {
         const r = await applyCorrectedCatalog(ds.rows, ds.fileName);
         const fmt = (c: number) => `$${(c / 100).toFixed(2)}`;
@@ -528,6 +541,55 @@ async function addBundledMappings(list: BundledMapping[]) {
 }
 
 export { displayName };
+
+/**
+ * Missing flavors the owner asked for (bundled v11): new catalog products, named like his catalog, priced like his
+ * catalog prices that brand at the same size / case count (confirmed). Placed right after the brand's own products.
+ * A product that already exists (same name) is left as it is.
+ */
+export async function applyAddedFlavors(rows: AddedFlavorRow[], fileName: string) {
+  await takeSnapshot(`Before adding missing flavors (${fileName})`);
+  const { splitDescription } = await import('../data/a2zCatalog');
+  const res = { added: 0, byGroup: new Map<string, number>() };
+  const now = Date.now();
+  await db.transaction('rw', db.products, async () => {
+    const all = await db.products.toArray();
+    const names = new Set(all.map((p) => normText(p.listName || p.catalogName || '')));
+    const lastOrder = new Map<string, number>();
+    for (const p of all) if (p.origin === 'catalog') lastOrder.set(p.category, Math.max(lastOrder.get(p.category) ?? 0, p.order));
+    for (const [name, cents, group, department, source] of rows) {
+      if (names.has(normText(name))) continue;
+      const { name: n, variation } = splitDescription(name);
+      const base = { department, category: group, brand: group, name: n, variation, unitsPerCase: unitsFromText(variation), sku: '', catalogName: name };
+      const id = stableId('p_c_', mappingKey(base));
+      if (await db.products.get(id)) continue;
+      const order = (lastOrder.get(group) ?? all.length * 10) + 0.01;
+      lastOrder.set(group, order);
+      await db.products.add({
+        id,
+        origin: 'catalog',
+        ...base,
+        listName: name,
+        priceItemId: null,
+        priceOverrideCents: null,
+        matchStatus: 'unmatched',
+        matchMethod: '',
+        matchScore: 0,
+        suggestedPriceItemId: null,
+        supplement: { cents, status: 'confirmed', row: name, source: fileName, note: `Flavor added from ${source}; price = your catalog price for this brand and size`, at: now },
+        addedFlavor: true,
+        active: true,
+        order,
+        createdAt: now,
+        updatedAt: now,
+      });
+      names.add(normText(name));
+      res.added++;
+      res.byGroup.set(group, (res.byGroup.get(group) || 0) + 1);
+    }
+  });
+  return res;
+}
 
 /**
  * The owner's corrected full catalog (bundled v10): every row's name is shown exactly as printed, its green/red price

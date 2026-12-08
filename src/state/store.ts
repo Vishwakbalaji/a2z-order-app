@@ -7,11 +7,14 @@ import { useSyncExternalStore } from 'react';
 import { db, uid } from '../db/db';
 import * as importer from '../db/importer';
 import { exportBackup, restoreBackup, restoreSnapshot, type BackupFile } from '../db/backup';
-import type { Draft, DraftLine, Order, OrderAdjustment, PriceItem, Product, Settings, Store } from '../types';
+import type { Draft, DraftLine, Order, OrderAdjustment, PriceItem, Product, Settings, Store, OrderDoc } from '../types';
+import type { WarehouseReport } from '../lib/warehouse';
 import { ensureWeeklyReports } from '../db/reports';
 import { buildIndex, type IndexEntry } from '../lib/search';
 import { buildCategories } from '../lib/categories';
 import { BUNDLED_VERSION } from '../data/bundledVersion';
+import { hasDiscount, lineMoney, parseDiscountNote, type LineDiscount } from '../lib/discount';
+import { latestVersions } from '../lib/reports';
 import { computeTotals, displayName, priceInfo, supersededPriceItemIds, type PriceInfo } from '../lib/products';
 
 export interface AppState {
@@ -23,6 +26,7 @@ export interface AppState {
   priceItemById: Map<string, PriceItem>;
   stores: Store[];
   drafts: Map<string, DraftLine[]>; // storeId -> lines (qty > 0), in the order they were added
+  editing: Map<string, string>; // storeId -> id of the finalized order this draft is editing
   settings: Settings;
   index: Map<string, IndexEntry>;
   browseIds: string[]; // active, visible products in catalog order
@@ -32,6 +36,7 @@ export interface AppState {
   priceInfoById: Map<string, PriceInfo>; // computed once per data change (rows stay memoized)
   reviewCount: number;
   priceToCheck: number; // products needing the owner: choose a price / review (status 'review')
+  warehouseIssues: number; // orders whose uploaded warehouse copy does not match (badge on Orders)
   reportsVersion: number;
 }
 
@@ -57,6 +62,7 @@ let state: AppState = {
   priceItemById: new Map(),
   stores: [],
   drafts: new Map(),
+  editing: new Map(),
   settings: emptySettings,
   index: new Map(),
   browseIds: [],
@@ -66,6 +72,7 @@ let state: AppState = {
   priceInfoById: new Map(),
   reviewCount: 0,
   priceToCheck: 0,
+  warehouseIssues: 0,
   reportsVersion: 0,
 };
 
@@ -134,6 +141,7 @@ export async function init() {
     const have = (await db.settings.get('app'))?.bundledVersion ?? 0;
     if (have < BUNDLED_VERSION) await importer.syncBundledData();
     await reload();
+    void refreshWarehouse();
     await refreshReports(); // finalize any reporting week that ended while the app was closed
     // ask the browser not to evict our data under storage pressure
     try {
@@ -174,8 +182,12 @@ export async function reload() {
   }
   lastStamp = Math.max(lastStamp, ...drafts.map((d) => d.updatedAt || 0));
   const draftMap = new Map<string, DraftLine[]>();
-  for (const d of drafts) draftMap.set(d.storeId, d.lines.filter((l) => l.qty > 0));
-  set({ ...deriveCatalog(products, priceItems), stores, drafts: draftMap, settings: settings || emptySettings, ready: true, error: null });
+  const editing = new Map<string, string>();
+  for (const d of drafts) {
+    draftMap.set(d.storeId, d.lines.filter((l) => l.qty > 0));
+    if (d.editingOrderId) editing.set(d.storeId, d.editingOrderId);
+  }
+  set({ ...deriveCatalog(products, priceItems), stores, drafts: draftMap, editing, settings: settings || emptySettings, ready: true, error: null });
 }
 
 /* ------------------------- prices & totals ------------------------- */
@@ -272,7 +284,8 @@ function walClearAll() {
 const pending = new Map<string, Draft>();
 let flushing: Promise<void> | null = null;
 function persistDraft(storeId: string) {
-  const d: Draft = { storeId, lines: state.drafts.get(storeId) || [], updatedAt: stamp() };
+  const editingOrderId = state.editing.get(storeId);
+  const d: Draft = { storeId, lines: state.drafts.get(storeId) || [], updatedAt: stamp(), ...(editingOrderId ? { editingOrderId } : {}) };
   walWrite(d);
   pending.set(storeId, d);
   if (!flushing) flushing = flush();
@@ -324,19 +337,57 @@ export function changeQty(productId: string, delta: number): boolean {
   const cur = (state.drafts.get(storeId) || []).find((l) => l.productId === productId)?.qty || 0;
   return setQty(productId, cur + delta, storeId);
 }
-export function setNote(productId: string, note: string) {
+/**
+ * Saves a line note. If the note talks about money ("30 cent discount", "give 1 case", "price 36.00") the discount is
+ * filled in from it — unless a discount was entered by hand. Returns the discount read from the note (or null).
+ */
+export function setNote(productId: string, note: string): LineDiscount | null {
+  const storeId = state.settings.selectedStoreId;
+  if (!storeId) return null;
+  const parsed = parseDiscountNote(note);
+  const lines = state.drafts.get(storeId) || [];
+  const drafts = new Map(state.drafts);
+  drafts.set(
+    storeId,
+    lines.map((l) => {
+      if (l.productId !== productId) return l;
+      const next: DraftLine = { ...l, note: note.slice(0, 200) };
+      if (!l.discount || l.discount.fromNote) {
+        if (parsed) next.discount = parsed;
+        else delete next.discount;
+      }
+      return next;
+    }),
+  );
+  set({ drafts });
+  persistDraft(storeId);
+  return parsed;
+}
+/** Sets (or removes, with null) the discount of a line by hand. */
+export function setDiscount(productId: string, discount: LineDiscount | null) {
   const storeId = state.settings.selectedStoreId;
   if (!storeId) return;
   const lines = state.drafts.get(storeId) || [];
   const drafts = new Map(state.drafts);
-  drafts.set(storeId, lines.map((l) => (l.productId === productId ? { ...l, note: note.slice(0, 200) } : l)));
+  drafts.set(
+    storeId,
+    lines.map((l) => {
+      if (l.productId !== productId) return l;
+      const next: DraftLine = { ...l };
+      if (hasDiscount(discount)) next.discount = { ...discount, fromNote: false };
+      else delete next.discount;
+      return next;
+    }),
+  );
   set({ drafts });
   persistDraft(storeId);
 }
 export function clearDraft(storeId: string) {
   const drafts = new Map(state.drafts);
   drafts.set(storeId, []);
-  set({ drafts });
+  const editing = new Map(state.editing);
+  editing.delete(storeId);
+  set({ drafts, editing });
   persistDraft(storeId);
 }
 
@@ -404,12 +455,16 @@ export async function finalizeOrder(storeId: string): Promise<Order> {
   if (!store) throw new Error('Store not found');
   const lines = (state.drafts.get(storeId) || []).filter((l) => l.qty > 0);
   if (!lines.length) throw new Error('The cart is empty');
-  const seq = state.settings.orderSeq + 1;
+  // editing a finalized order → a new version of the same order (same order no. and date), never a new order
+  const editId = state.editing.get(storeId);
+  const prev = editId ? await latestVersionOf(editId) : undefined;
+  if (prev && (await isVoided(prev.id))) throw new Error('This order was voided — it cannot be edited.');
+  const seq = prev ? state.settings.orderSeq : state.settings.orderSeq + 1;
   const now = new Date();
   const ymd = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
   const order: Order = {
     id: uid('o_'),
-    orderNo: `${ymd}-${String(seq).padStart(4, '0')}`,
+    orderNo: prev ? prev.orderNo : `${ymd}-${String(seq).padStart(4, '0')}`,
     storeId,
     store: { name: store.name, address: store.address, phone: store.phone, manager: store.manager },
     rep: { name: state.settings.repName, phone: state.settings.repPhone },
@@ -426,18 +481,23 @@ export async function finalizeOrder(storeId: string): Promise<Order> {
         ...(info.status === 'approximate' && price != null ? { priceStatus: 'approximate' as const } : {}),
         qty: l.qty,
         note: l.note || '',
-        lineTotalCents: price == null ? null : price * l.qty,
+        ...(hasDiscount(l.discount) ? { discount: l.discount } : {}),
+        lineTotalCents: lineMoney(price, l.qty, l.discount).net,
       };
     }),
     totals: cartTotals(lines),
-    createdAt: now.getTime(),
+    createdAt: prev ? prev.createdAt : now.getTime(),
+    ...(prev
+      ? { rootId: prev.rootId ?? prev.id, revision: (prev.revision ?? 0) + 1, prevId: prev.id, editedAt: now.getTime(), ...(prev.newStoreFirstOrder ? { newStoreFirstOrder: true } : {}) }
+      : {}),
   };
   let updatedStore: Store | null = null;
   await db.transaction('rw', db.orders, db.drafts, db.settings, db.stores, async () => {
     // "NEW STORE — FIRST ORDER": decided from the database inside the same transaction, so it can
     // be used exactly once per store, and is recorded in the order snapshot for re-downloads.
+    // (An edited order keeps the label of the version it replaces.)
     const fresh = await db.stores.get(storeId);
-    if (fresh?.isNew && !fresh.firstOrderId) {
+    if (!prev && fresh?.isNew && !fresh.firstOrderId) {
       order.newStoreFirstOrder = true;
       updatedStore = { ...fresh, firstOrderId: order.id, firstOrderAt: order.createdAt };
       await db.stores.put(updatedStore);
@@ -448,9 +508,12 @@ export async function finalizeOrder(storeId: string): Promise<Order> {
   });
   const drafts = new Map(state.drafts);
   drafts.set(storeId, []);
+  const editing = new Map(state.editing);
+  editing.delete(storeId);
   const us = updatedStore as Store | null;
-  set({ drafts, settings: { ...state.settings, orderSeq: seq }, ...(us ? { stores: state.stores.map((s) => (s.id === us.id ? us : s)) } : {}) });
+  set({ drafts, editing, settings: { ...state.settings, orderSeq: seq }, ...(us ? { stores: state.stores.map((s) => (s.id === us.id ? us : s)) } : {}) });
   void refreshReports();
+  void refreshWarehouse(); // an edited order is compared again with its warehouse copy
   return order;
 }
 
@@ -500,8 +563,58 @@ export async function refreshReports() {
   }
   set({ reportsVersion: state.reportsVersion + 1 });
 }
+/** Order history: one entry per order — the latest version of an edited order. */
 export async function listOrders(): Promise<Order[]> {
-  return db.orders.orderBy('createdAt').reverse().toArray();
+  return latestVersions(await db.orders.toArray()).sort((a, b) => b.createdAt - a.createdAt);
+}
+/** Every version of an order, oldest first (the first version and each edit). */
+export async function listOrderVersions(orderId: string): Promise<Order[]> {
+  const o = await db.orders.get(orderId);
+  if (!o) return [];
+  const root = o.rootId ?? o.id;
+  const all = await db.orders.toArray();
+  return all.filter((x) => (x.rootId ?? x.id) === root).sort((a, b) => (a.revision ?? 0) - (b.revision ?? 0) || (a.editedAt ?? a.createdAt) - (b.editedAt ?? b.createdAt));
+}
+/** The latest version of the order that `orderId` belongs to. */
+export async function latestVersionOf(orderId: string): Promise<Order | undefined> {
+  const v = await listOrderVersions(orderId);
+  return latestVersions(v)[0];
+}
+async function isVoided(orderId: string) {
+  return (await db.adjustments.where('orderId').equals(orderId).toArray()).some((a) => a.kind === 'void');
+}
+/**
+ * Edit a finalized order: its products, quantities, notes and discounts go into the store's cart, marked as editing
+ * that order. Finalizing then saves a new version of the same order (the earlier version is kept, unchanged).
+ */
+export async function editOrder(order: Order): Promise<{ skipped: string[] }> {
+  const latest = (await latestVersionOf(order.id)) ?? order;
+  if (await isVoided(latest.id)) throw new Error('This order was voided — it cannot be edited.');
+  const storeId = latest.storeId;
+  if (!state.stores.some((s) => s.id === storeId)) throw new Error('That store no longer exists. Re-create it first.');
+  const skipped: string[] = [];
+  const lines: DraftLine[] = [];
+  for (const l of latest.lines) {
+    const p = state.productById.get(l.productId);
+    if (!p) {
+      skipped.push(l.name);
+      continue;
+    }
+    lines.push({ productId: l.productId, qty: l.qty, ...(l.note ? { note: l.note } : {}), ...(l.discount ? { discount: l.discount } : {}) });
+  }
+  const drafts = new Map(state.drafts);
+  drafts.set(storeId, lines);
+  const editing = new Map(state.editing);
+  editing.set(storeId, latest.id);
+  set({ drafts, editing });
+  persistDraft(storeId);
+  await flushDrafts();
+  await selectStore(storeId);
+  return { skipped };
+}
+/** Stop editing: the cart is emptied and the order stays as it was. */
+export function cancelEdit(storeId: string) {
+  clearDraft(storeId);
 }
 export async function getOrder(id: string) {
   return db.orders.get(id);
@@ -518,11 +631,13 @@ export async function copyOrderToDraft(order: Order): Promise<{ skipped: string[
       skipped.push(l.name);
       continue;
     }
-    lines.push({ productId: l.productId, qty: l.qty, ...(l.note ? { note: l.note } : {}) });
+    lines.push({ productId: l.productId, qty: l.qty, ...(l.note ? { note: l.note } : {}), ...(l.discount ? { discount: l.discount } : {}) });
   }
   const drafts = new Map(state.drafts);
   drafts.set(storeId, lines);
-  set({ drafts });
+  const editing = new Map(state.editing);
+  editing.delete(storeId); // a copy is a NEW order
+  set({ drafts, editing });
   persistDraft(storeId);
   await flushDrafts();
   await selectStore(storeId);
@@ -598,4 +713,54 @@ export async function restoreFromSnapshot(id: string) {
   await restoreSnapshot(id);
   await reload();
   await refreshReports();
+}
+
+/* ------------------------- warehouse copies (uploaded per order) ------------------------- */
+
+/** The warehouse copy uploaded for an order (any version of it). */
+export async function getWarehouseDoc(orderId: string): Promise<OrderDoc | undefined> {
+  const o = await db.orders.get(orderId);
+  if (!o) return undefined;
+  return db.orderDocs.where('orderRoot').equals(o.rootId ?? o.id).first();
+}
+/** Reads the uploaded copy (PDF or photo) and saves it with the order. A previous copy of that order is deleted. */
+export async function saveWarehouseCopy(order: Order, file: File, onProgress?: (msg: string) => void): Promise<OrderDoc> {
+  if (file.size > 25 * 1024 * 1024) throw new Error('That file is larger than 25 MB.');
+  const { readWarehouseCopy, productLines } = await import('../lib/warehouse');
+  const { lines, method } = await readWarehouseCopy(file, onProgress);
+  const root = order.rootId ?? order.id;
+  const doc: OrderDoc = { id: uid('wd_'), orderRoot: root, fileName: file.name || 'warehouse-copy', mime: file.type || 'application/octet-stream', size: file.size, blob: file, uploadedAt: Date.now(), method, lines: productLines(lines) };
+  await db.transaction('rw', db.orderDocs, async () => {
+    await db.orderDocs.where('orderRoot').equals(root).delete(); // the new copy replaces the old one
+    await db.orderDocs.add(doc);
+  });
+  await refreshWarehouse();
+  return doc;
+}
+export async function deleteWarehouseCopy(orderId: string) {
+  const o = await db.orders.get(orderId);
+  if (!o) return;
+  await db.orderDocs.where('orderRoot').equals(o.rootId ?? o.id).delete();
+  await refreshWarehouse();
+}
+/** Comparison report for every order that has a warehouse copy, keyed by the order's first version id. */
+export async function warehouseReports(): Promise<Map<string, WarehouseReport>> {
+  const [docs, orders] = await Promise.all([db.orderDocs.toArray(), db.orders.toArray()]);
+  const out = new Map<string, WarehouseReport>();
+  if (!docs.length) return out;
+  const { compareWithOrder } = await import('../lib/warehouse');
+  const latest = new Map(latestVersions(orders).map((o) => [o.rootId ?? o.id, o]));
+  for (const d of docs) {
+    const o = latest.get(d.orderRoot);
+    if (o) out.set(d.orderRoot, compareWithOrder(o, d.lines));
+  }
+  return out;
+}
+export async function refreshWarehouse() {
+  try {
+    const r = await warehouseReports();
+    set({ warehouseIssues: [...r.values()].filter((x) => x.issues > 0 || !x.readable).length });
+  } catch {
+    /* table not ready (older database) */
+  }
 }

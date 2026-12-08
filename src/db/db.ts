@@ -1,5 +1,5 @@
 import Dexie, { type DBCore, type Middleware, type Table } from 'dexie';
-import type { Draft, ImportLog, Mapping, Order, OrderAdjustment, PriceItem, Product, Settings, Snapshot, Store, WeeklyReport } from '../types';
+import type { Draft, ImportLog, Mapping, Order, OrderAdjustment, PriceItem, Product, Settings, Snapshot, Store, WeeklyReport, OrderDoc } from '../types';
 import { SYNCED_TABLES } from '../sync/protocol';
 
 /** A change waiting to be uploaded to the cloud (one entry per record; newer changes overwrite). */
@@ -77,6 +77,7 @@ export class AppDB extends Dexie {
   adjustments!: Table<OrderAdjustment, string>;
   syncOutbox!: Table<OutboxEntry, string>;
   syncMeta!: Table<SyncMetaRow, string>;
+  orderDocs!: Table<OrderDoc, string>;
 
   constructor(name = 'a2z-order-app') {
     super(name);
@@ -110,6 +111,10 @@ export class AppDB extends Dexie {
     // v5: product pictures were removed from the app (owner request 2026-11-22) — delete that table
     this.version(5).stores({
       productImages: null,
+    });
+    // v6: warehouse copies uploaded for an order (files stay on this phone; not synced, not in backups)
+    this.version(6).stores({
+      orderDocs: 'id, orderRoot',
     });
     this.use(outboxMiddleware());
   }

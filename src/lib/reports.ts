@@ -15,6 +15,7 @@
  */
 import type { Order, OrderAdjustment, Settings, Store, WeeklyReport, WeeklyReportData } from '../types';
 import type { Week } from './week';
+import { lineMoney } from './discount';
 
 export const COMMISSION_RATE_BPS = 100; // 1%
 
@@ -37,11 +38,26 @@ export function orderValue(order: Order, adjustments: OrderAdjustment[], asOf = 
   order.lines.forEach((l, i) => {
     if (!(l.qty > 0)) return;
     cases += l.qty;
-    const price = l.priceCents ?? priceFix.get(i) ?? null;
-    if (price == null) unpriced++;
-    else total += price * l.qty;
+    const net = lineMoney(l.priceCents ?? priceFix.get(i) ?? null, l.qty, l.discount).net;
+    if (net == null) unpriced++;
+    else total += net;
   });
   return { valueCents: unpriced ? null : total, unpricedLines: unpriced, cases, voided };
+}
+
+/**
+ * Only the latest version of each order counts (an edited order is saved as a new version with the same order no.).
+ * Versions saved after `asOf` are ignored, so a finalized report keeps what it saw.
+ */
+export function latestVersions(orders: Order[], asOf = Infinity): Order[] {
+  const best = new Map<string, Order>();
+  for (const o of orders) {
+    if ((o.editedAt ?? o.createdAt) > asOf) continue;
+    const root = o.rootId ?? o.id;
+    const cur = best.get(root);
+    if (!cur || (o.revision ?? 0) > (cur.revision ?? 0) || ((o.revision ?? 0) === (cur.revision ?? 0) && (o.editedAt ?? 0) > (cur.editedAt ?? 0))) best.set(root, o);
+  }
+  return [...best.values()];
 }
 
 export function commissionCents(salesCents: number, rateBps = COMMISSION_RATE_BPS): number {
@@ -52,8 +68,9 @@ export function commissionCents(salesCents: number, rateBps = COMMISSION_RATE_BP
 const location = (s: { address: string }) => s.address;
 
 export function computeWeeklyReport(input: { week: Week; stores: Store[]; orders: Order[]; adjustments: OrderAdjustment[]; asOf?: number }): WeeklyReportData {
-  const { week, stores, orders, adjustments } = input;
+  const { week, stores, adjustments } = input;
   const asOf = input.asOf ?? Infinity;
+  const orders = latestVersions(input.orders, asOf);
   const inWeek = (t: number) => t >= week.startUtc && t < week.endUtc;
   const storeById = new Map(stores.map((s) => [s.id, s]));
 

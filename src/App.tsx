@@ -24,13 +24,14 @@ function BottomNav({ tab }: { tab: string }) {
   const drafts = useApp((s) => s.drafts);
   const storeId = useApp((s) => s.settings.selectedStoreId);
   const reviewCount = useApp((s) => s.priceToCheck);
+  const warehouseIssues = useApp((s) => s.warehouseIssues);
   void drafts;
   void storeId;
   const t = cartTotals(currentLines());
   const items: [string, string, string, number?][] = [
     ['products', 'Products', 'box'],
     ['cart', 'Cart', 'cart', t.cases],
-    ['orders', 'Orders', 'history'],
+    ['orders', 'Orders', 'history', warehouseIssues],
     ['stores', 'Stores', 'store'],
     ['settings', 'Settings', 'settings', reviewCount],
   ];
@@ -46,9 +47,9 @@ function BottomNav({ tab }: { tab: string }) {
                   <Icon name={icon} className="w-6 h-6" strokeWidth={active ? 2.4 : 2} />
                   {!!badge && badge > 0 && (
                     <span
-                      className={`absolute -top-2 -right-3 min-w-5 h-5 px-1 rounded-full text-[11px] leading-5 text-center text-white ${key === 'cart' ? 'bg-accent' : 'bg-amber-500'}`}
-                      data-testid={key === 'cart' ? 'cart-badge' : undefined}
-                      aria-label={key === 'cart' ? `${badge} cases in cart` : `${badge} to review`}
+                      className={`absolute -top-2 -right-3 min-w-5 h-5 px-1 rounded-full text-[11px] leading-5 text-center text-white ${key === 'cart' ? 'bg-accent' : key === 'orders' ? 'bg-red-600' : 'bg-amber-500'}`}
+                      data-testid={key === 'cart' ? 'cart-badge' : key === 'orders' ? 'orders-badge' : undefined}
+                      aria-label={key === 'cart' ? `${badge} cases in cart` : key === 'orders' ? `${badge} orders differ from the warehouse copy` : `${badge} to review`}
                     >
                       {badge > 999 ? '999+' : badge}
                     </span>

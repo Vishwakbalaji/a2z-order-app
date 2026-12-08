@@ -26,8 +26,11 @@ Live on GitHub Pages; every push to `main` runs `.github/workflows/deploy.yml` (
   Audit: `OUT=/tmp/audit npx vitest run tests/tool-audit.test.ts` → /tmp/audit.md (+ .json). Apply the same
   policy to future catalogs/price sheets; report the audit table to the owner.
 - Never delete or overwrite user data (stores, carts, orders, his own matching decisions).
-- Completed orders are immutable snapshots.
-- The distributor PDF ("Order PDF") must never contain prices.
+- Completed orders are immutable snapshots. EDITING an order (owner request 2026-12-08) saves a NEW version
+  (Order.rootId/revision/prevId/editedAt; same orderNo and createdAt) — never change an earlier version.
+  Lists, totals, warehouse checks and weekly reports use only the latest version (`latestVersions` in src/lib/reports.ts).
+- Order PDF ("for the warehouse"): since 2026-12-08 the OWNER ASKED for prices on it too (Price/Case, Discount,
+  Line Total, Subtotal/Discounts/Total). Both PDFs share one table layout (src/lib/pdfExport.ts).
 - "NEW STORE — FIRST ORDER" only on a new store's first FINALIZED order (stored in the order
   snapshot + Store.firstOrderId, set inside the finalize transaction). Never on existing stores.
 - Weekly reports (Sat–Fri, America/New_York, week 1 = 2026-11-21): finalized reports are immutable
@@ -51,6 +54,20 @@ Live on GitHub Pages; every push to `main` runs `.github/workflows/deploy.yml` (
 - Standardized display names: `src/lib/naming.ts` (`standardName`) from the original catalog line (typos, OZ/ML/L/CT,
   "(2 × 12)" multipacks; 36CT stays 36). The printed catalog text stays the key (mappingKey) and stays searchable.
   Size/count corrections with evidence: `src/data/catalogCorrections.ts` (Red Bull Amber = 8.4 oz, redbull.com).
+
+## Discounts, order edits, warehouse copies (owner request 2026-12-08)
+- Discounts per line (src/lib/discount.ts): $ off PER CASE (owner: "30 cent discount" = per case), free cases, special
+  price. Read from the line note (`parseDiscountNote`, filled in unless entered by hand) or set via "Add discount".
+  `lineMoney` = the one formula for line totals (cart, order snapshot `lineTotalCents`, reports `orderValue`, PDFs).
+- Edit order: Order detail › "Edit order" → cart in edit mode (Draft.editingOrderId, banner, "Update Order") →
+  finalizeOrder saves a new version; no new order number; NEW STORE label inherited. Voided orders can't be edited.
+  "Copy to new draft" still makes a NEW order.
+- Warehouse copy (src/lib/warehouse.ts, src/components/WarehouseCheck.tsx): upload PDF or photo per order (Dexie
+  `orderDocs`, db v6, stays on the phone — not synced, not in backups). PDF text via pdf.js; photos/scanned PDFs via
+  tesseract.js with self-hosted files in public/ocr (not precached; runtime cache). Compared with the latest version:
+  missing / cases differ / price differs (accepts list price or discounted price) / extra lines. Red badge on Orders
+  = orders with differences; a new upload replaces (deletes) the old copy. Tune `parseWarehouseLine`/`nameScore`
+  when the owner sends a real warehouse copy (none seen yet).
 
 ## Categories & speed (owner request 2026-11-26)
 - Products screen: section chips (price-sheet sections) → brand-heading chips (`src/lib/categories.ts`: each catalog
@@ -122,7 +139,11 @@ Goal: products should appear under the catalog's names/departments/categories, p
   → 541 confirmed, 1 blank. Pepsi/Dew/Dr Pepper 2L = $21.50 (his file), Red Bull Amber Strawberry = 12 OZ 24CT $54.99.
   Old price-sheet line edits no longer change catalog prices (catalog price comes first); change prices per product.
   Tests for v2–v9 set v10 aside (beforeEach splice(9)).
-Next free version: 11 (also set BUNDLED_VERSION in src/data/bundledVersion.ts — a test checks they match).
+- v11 addFlavors: 110 missing flavors (src/data/addedFlavors.ts; tests/addedFlavors.test.ts checks every price equals the
+  catalog price for that brand+size): Monster 35, Celsius 5, C4 21, Ghost 18, Red Bull 17, Bang 4, Alani 8, Bloom 2.
+  Sources: official brand sites/feeds (Monster via search index — its site blocks automated reading; Bang via its May
+  2026 press release). Product.addedFlavor = true. → 651 confirmed, 1 blank.
+Next free version: 12 (also set BUNDLED_VERSION in src/data/bundledVersion.ts — a test checks they match).
 
 ## Cloud sync (Cloudflare Worker + D1) — `worker/`
 - `worker/src/index.ts`: /status, /claim (first phone sets the key hash), /sync (push outbox + pull by seq),
